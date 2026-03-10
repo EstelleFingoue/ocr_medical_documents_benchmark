@@ -1,0 +1,49 @@
+# =========================
+# Données médicales (RGPD)
+# =========================
+data/
+ground_truth/
+preprocessed/
+outputs/
+results/
+
+# fichiers de données
+*.csv
+*.xlsx
+*.xls
+*.parquet
+
+# =========================
+# Notebooks / scripts internes
+# =========================
+benchmark.ipynb
+Cohorte_Patients.py
+RecuperationDocuments.py
+
+# =========================
+# Environnements Python
+# =========================
+.venv/
+venv/
+venv_ocr311/
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.ipynb_checkpoints/
+
+# =========================
+# Secrets
+# =========================
+.env
+.env.*
+
+# =========================
+# OS
+# =========================
+.DS_Store
+Thumbs.db
