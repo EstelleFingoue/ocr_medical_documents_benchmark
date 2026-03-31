@@ -56,16 +56,6 @@ def normalize_to_text(raw_output: Any, tool_name: str) -> str:
             return _normalize_whitespace(str(raw_output["text"]))
         return _normalize_whitespace(str(raw_output))
 
-    if tool_name == "easyocr":
-        if isinstance(raw_output, list):
-            parts = []
-            for item in raw_output:
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    parts.append(str(item[1]))
-                elif isinstance(item, dict) and "text" in item:
-                    parts.append(str(item["text"]))
-            return _normalize_whitespace(" ".join(parts))
-        return _normalize_whitespace(str(raw_output))
 
     if tool_name == "doctr":
         # docTR Document with export_as_string() or pages
@@ -152,7 +142,7 @@ def _make_block(block_type: str, text: str, bbox: list[float] | None = None, rea
 def normalize_to_structure(raw_output: Any, tool_name: str) -> dict:
     """
     Convertit la sortie brute vers le JSON de structure unifié.
-    Pour les outils sans layout (Tesseract, EasyOCR), retourne un bloc unique type "paragraph".
+    Pour les outils sans layout (Tesseract), retourne un bloc unique type "paragraph".
     """
     text = normalize_to_text(raw_output, tool_name)
     default_single = {"blocks": [_make_block("paragraph", text, None, 0)]}
@@ -165,17 +155,23 @@ def normalize_to_structure(raw_output: Any, tool_name: str) -> dict:
     if tool_name == "tesseract":
         return default_single
 
-    if tool_name == "easyocr":
+  
+
+    if tool_name == "surya":
         if isinstance(raw_output, list) and raw_output:
             blocks = []
-            for i, item in enumerate(raw_output):
-                if isinstance(item, (list, tuple)) and len(item) >= 2:
-                    bbox = list(item[0]) if isinstance(item[0], (list, tuple)) and len(item[0]) >= 4 else None
-                    if bbox and len(bbox) == 4:
-                        xcoords = [p[0] for p in bbox]
-                        ycoords = [p[1] for p in bbox]
-                        bbox = [min(xcoords), min(ycoords), max(xcoords), max(ycoords)]
-                    blocks.append(_make_block("paragraph", str(item[1]), bbox, i))
+            ro = 0
+            for page_result in raw_output:
+                if hasattr(page_result, "text_lines"):
+                    for line in page_result.text_lines:
+                        text = getattr(line, "text", "") or ""
+                        bbox = None
+                        if hasattr(line, "bbox"):
+                            b = line.bbox
+                            if isinstance(b, (list, tuple)) and len(b) >= 4:
+                                bbox = list(b[:4])
+                        blocks.append(_make_block("paragraph", text, bbox, ro))
+                        ro += 1
             if blocks:
                 return {"blocks": blocks}
         return default_single

@@ -21,6 +21,10 @@ from src.preprocessing import compute_scan_quality_metrics, preprocessing_pipeli
 from src.runners import RUN_FN, OCR_TOOLS
 from src.exporters import normalize_to_markdown
 
+from dotenv import load_dotenv
+load_dotenv()
+
+
 # Config (surchargeable par CLI)
 ROOT = Path(__file__).resolve().parent
 DATA_DIR = ROOT / "data"
@@ -96,24 +100,35 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Pipeline: inventaire → qualité → deskew → extraction PDF → OCR → rapport."
     )
+
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=DATA_DIR,
         help=f"Répertoire des données (défaut: {DATA_DIR})",
     )
+
     parser.add_argument(
         "--outputs-dir",
         type=Path,
         default=OUTPUTS_DIR,
         help=f"Répertoire de sortie (défaut: {OUTPUTS_DIR})",
     )
+
     parser.add_argument(
         "--ocr-methods",
         nargs="*",
         default=None,
-        help="Méthodes OCR à exécuter (défaut: toutes). Ex: --ocr-methods tesseract easyocr",
+        help="Méthodes OCR à exécuter (défaut: toutes). Ex: --ocr-methods tesseract ",
     )
+
+    parser.add_argument(
+        "--max-patients",
+        type=int,
+        default=None,
+        help="Nombre maximum de dossiers patients à traiter (utile pour les tests).",
+    )
+
     return parser.parse_args()
 
 
@@ -131,19 +146,50 @@ def validate_ocr_methods(methods: list[str] | None) -> list[str]:
 
 
 # --- Étape 1 : Inventaire ---
-def step1_inventory(data_dir: Path) -> tuple[list[Path], list[Path], list[Path]]:
+def step1_inventory(
+    data_dir: Path,
+    max_patients: int | None = None,
+) -> tuple[list[Path], list[Path], list[Path]]:
     """
-    Liste récursivement les fichiers dans data/, y compris dans les sous-dossiers patients.
-    Sépare PDF vs images, et log les effectifs.
+    Liste récursivement les fichiers dans data/, en respectant l'organisation
+    par dossiers patients.
+
+    Paramètres
+    ----------
+    data_dir : Path
+        Dossier racine contenant les sous-dossiers patients.
+    max_patients : int | None
+        Nombre maximum de dossiers patients à traiter.
+        Si None, tous les dossiers patients sont parcourus.
+
+    Retour
+    ------
+    tuple[list[Path], list[Path], list[Path]]
+        - tous les documents
+        - les PDF
+        - les images natives
     """
     data_dir = Path(data_dir)
 
-    docs = sorted(
-        [
-            p for p in data_dir.rglob("*")
-            if p.is_file() and p.suffix and p.name != ".DS_Store"
-        ]
-    )
+    # Récupération des sous-dossiers patients uniquement
+    patient_dirs = sorted([p for p in data_dir.iterdir() if p.is_dir()])
+
+    # Limitation optionnelle à un sous-ensemble de patients
+    if max_patients is not None:
+        patient_dirs = patient_dirs[:max_patients]
+
+    docs: list[Path] = []
+
+    # Parcours des dossiers patients sélectionnés
+    for patient_dir in patient_dirs:
+        docs.extend(
+            [
+                p for p in patient_dir.rglob("*")
+                if p.is_file() and p.suffix and p.name != ".DS_Store"
+            ]
+        )
+
+    docs = sorted(docs)
 
     docs_pdf = [p for p in docs if p.suffix.lower() == ".pdf"]
     docs_images = [
@@ -151,7 +197,11 @@ def step1_inventory(data_dir: Path) -> tuple[list[Path], list[Path], list[Path]]
         if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".tiff", ".tif", ".bmp")
     ]
 
-    print(f"[Inventaire] Total: {len(docs)} | PDF: {len(docs_pdf)} | Images: {len(docs_images)}")
+    print(
+        f"[Inventaire] Patients: {len(patient_dirs)} | "
+        f"Total docs: {len(docs)} | PDF: {len(docs_pdf)} | Images: {len(docs_images)}"
+    )
+
     return docs, docs_pdf, docs_images
 
 
@@ -465,6 +515,9 @@ def step4_pdf_extraction(
         )
 
         # sauvegarde du texte extrait
+        
+        
+        
         out_path = outputs_dir / f"{doc_id}_{best_name}.md"
 
         out_path.write_text(
@@ -626,7 +679,7 @@ def step5_ocr(
             #   sur le PDF natif
             # - cela évite parfois de perdre de la structure documentaire
             #   (paragraphes, tableaux, etc.)
-            if tool in ("docling", "granite_docling") and doc_path is not None and doc_path.suffix.lower() == ".pdf":
+            if tool in ("docling", "granite_docling", "surya") and doc_path is not None and doc_path.suffix.lower() == ".pdf":
                 try:
                     raw = run_fn(doc_path)
                     md = normalize_to_markdown(raw, tool) if raw is not None else ""
@@ -641,7 +694,7 @@ def step5_ocr(
             # ---------------------------------------------------------- 
             # Cas B : moteurs OCR image -> traitement page par page
             # ----------------------------------------------------------
-            # C'est le cas standard pour tesseract, easyocr, doctr, etc.
+            # C'est le cas standard pour tesseract,  doctr, etc.
             for page_idx, page_result in enumerate(pages, start=1):
 
                 # Meilleure image prétraitée disponible pour cette page
@@ -681,6 +734,10 @@ def step5_ocr(
 
             # Sauvegarde du résultat OCR du document complet
             out_path = outputs_dir / f"{doc_id}_{tool}.md"
+
+            if out_path.exists():
+                continue
+
             out_path.write_text(final_md, encoding="utf-8")
 
     # ------------------------------------------------------------------
@@ -734,22 +791,40 @@ def run_full_pipeline(
     seed: int = SEED,
     min_chars: int = MIN_CHARS,
     min_alpha_ratio: float = MIN_ALPHA_RATIO,
+    max_patients: int | None = None,
 ) -> None:
-    """Enchaîne les étapes 1 à 6."""
+    """Enchaîne les étapes 1 à 7 du pipeline complet."""
+
+    # Normalisation des chemins
     preprocessed_dir = preprocessed_dir or (ROOT / "preprocessed")
     data_dir = Path(data_dir)
     outputs_dir = Path(outputs_dir)
-    outputs_dir.mkdir(parents=True, exist_ok=True)
+    preprocessed_dir = Path(preprocessed_dir)
 
-    # 1. Inventaire
-    docs, docs_pdf, docs_images = step1_inventory(data_dir)
+    # Création des dossiers de sortie s'ils n'existent pas
+    outputs_dir.mkdir(parents=True, exist_ok=True)
+    preprocessed_dir.mkdir(parents=True, exist_ok=True)
+
+    # ------------------------------------------------------------------
+    # 1. Inventaire des documents
+    # ------------------------------------------------------------------
+    docs, docs_pdf, docs_images = step1_inventory(
+        data_dir,
+        max_patients=max_patients,
+    )
 
     if not docs:
         print("Aucun document dans data/. Fin.")
         return
 
+    # ------------------------------------------------------------------
     # 2. Filtre qualité
-    included, excluded, metrics_by_path = step2_quality_filter(docs, outputs_dir, dpi=150)
+    # ------------------------------------------------------------------
+    included, excluded, metrics_by_path = step2_quality_filter(
+        docs,
+        outputs_dir,
+        dpi=150,
+    )
 
     docs_pdf_set = set(docs_pdf)
     docs_images_set = set(docs_images)
@@ -757,39 +832,57 @@ def run_full_pipeline(
     included_pdf = [p for p in included if p in docs_pdf_set]
     included_images = [p for p in included if p in docs_images_set]
 
-    # 3. Deskew (documents inclus avec skew != 0)
+    # ------------------------------------------------------------------
+    # 3. Deskew
+    # ------------------------------------------------------------------
     deskewed_ids = step3_deskew(
-    included,
-    metrics_by_path,
-    preprocessed_dir,
-    outputs_dir,
-    data_dir,
-    dpi=dpi,
-    seed=seed,
+        included,
+        metrics_by_path,
+        preprocessed_dir,
+        outputs_dir,
+        data_dir,
+        dpi=dpi,
+        seed=seed,
     )
 
-    # 4. Extraction PDF directe (included PDF only)
+    # ------------------------------------------------------------------
+    # 4. Extraction PDF directe
+    # ------------------------------------------------------------------
     pdfs_need_ocr, pdf_reliable_count = step4_pdf_extraction(
-    included_pdf,
-    outputs_dir,
-    data_dir,
-    min_chars=min_chars,
-    min_alpha_ratio=min_alpha_ratio,
+        included_pdf,
+        outputs_dir,
+        data_dir,
+        min_chars=min_chars,
+        min_alpha_ratio=min_alpha_ratio,
     )
 
-    # 5. Liste OCR = images incluses + PDF sans extraction fiable
+    # ------------------------------------------------------------------
+    # 5. Construction de la liste OCR
+    # ------------------------------------------------------------------
     ocr_list: list[tuple[str, Path]] = []
+
     for p in included_images:
         ocr_list.append((build_doc_id(p, data_dir), p))
+
     for p in pdfs_need_ocr:
         ocr_list.append((build_doc_id(p, data_dir), p))
 
+    # ------------------------------------------------------------------
+    # 6. OCR
+    # ------------------------------------------------------------------
     if ocr_list:
         step5_ocr(
-            ocr_list, ocr_methods, preprocessed_dir, outputs_dir, dpi=dpi, seed=seed
+            ocr_list=ocr_list,
+            ocr_methods=ocr_methods,
+            preprocessed_dir=preprocessed_dir,
+            outputs_dir=outputs_dir,
+            dpi=dpi,
+            seed=seed,
         )
 
-    # 6. Rapport synthétique
+    # ------------------------------------------------------------------
+    # 7. Rapport synthétique
+    # ------------------------------------------------------------------
     step6_report(
         docs=docs,
         docs_pdf=docs_pdf,
@@ -804,12 +897,13 @@ def run_full_pipeline(
         outputs_dir=outputs_dir,
     )
 
-
 if __name__ == "__main__":
     args = parse_args()
     ocr_methods = validate_ocr_methods(args.ocr_methods)
+
     run_full_pipeline(
         data_dir=args.data_dir,
         outputs_dir=args.outputs_dir,
         ocr_methods=ocr_methods,
+        max_patients=args.max_patients,
     )
